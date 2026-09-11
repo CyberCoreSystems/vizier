@@ -1,0 +1,163 @@
+# A proof-checked IaC pipeline for GitLab CI/CD.
+#
+# Copy to .gitlab-ci.yml in the repository that holds your unit tree.
+#
+# The property this is built around, as in the GitHub example: the apply job
+# applies the PLAN FILE the plan job produced and a person approved - not a
+# fresh plan computed after approval, which is where "the plan I approved" and
+# "the change that shipped" quietly diverge.
+#
+# What each kind of pipeline does:
+#   merge request   plans only the units the change reaches, plus every unit that
+#                   depends on them, and keeps ONE receipt note on the merge
+#                   request, edited in place on every push
+#   default branch  plans what the merge changed, then waits for a person to
+#                   start the apply of exactly that plan
+#   schedule        plans the whole tree; a plan that is not empty is drift
+#
+# Set in Settings > CI/CD > Variables:
+#   VIZIER_GITLAB_TOKEN  masked; a project access token with the api scope and
+#                        the Reporter role, for the merge request note.
+#                        CI_JOB_TOKEN cannot write notes.
+#   ...and whatever your cloud needs. Prefer OIDC (id_tokens) to static keys.
+#
+# Vizier's exit code is the integration:
+#   0 no changes · 1 error · 2 changes pending · 3 verification refused
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+
+stages: [plan, apply]
+
+variables:
+  # Pinned, not "latest". A pipeline that installs whatever is newest can start
+  # failing on a day nobody committed anything.
+  VIZIER_VERSION: '1.7.0'
+  VIZIER_DIR: infrastructure
+  PLAN_DIR: .vizier-plans
+  # --changed-since needs the merge base in the clone, and GitLab clones only
+  # the last 20 commits by default. A clone too shallow to hold it stops the run
+  # with an error - it never plans nothing - but full history is what works.
+  GIT_DEPTH: "0"
+
+# The OpenTofu image is Alpine with git and bash, and Vizier's installer runs on
+# the busybox wget, tar and sha256sum it already has. Pin the OpenTofu version
+# your state was written with.
+default:
+  image:
+    name: ghcr.io/opentofu/opentofu:1.8.7
+    entrypoint: [""]
+  before_script:
+    # The official installer. It picks the archive for this runner and CHECKS
+    # it against the release checksums, refusing rather than installing
+    # unverified. It installs into the project directory, not onto PATH, so
+    # after_script - which runs in a separate shell - finds it at the same path.
+    - |
+      wget -qO- https://raw.githubusercontent.com/CyberCoreSystems/vizier/main/install.sh \
+        | VIZIER_VERSION="$VIZIER_VERSION" VIZIER_BIN_DIR="$CI_PROJECT_DIR/.vizier-bin" sh
+    - '"$CI_PROJECT_DIR/.vizier-bin/vizier" version'
+
+.vizier-plan:
+  stage: plan
+  script:
+    # set +e around the run: exit 2 means "there are changes", which is a
+    # result to report, not a failure to stop on.
+    - |
+      set +e
+      "$CI_PROJECT_DIR/.vizier-bin/vizier" --dir "$VIZIER_DIR" run-all plan \
+        ${CHANGED_SINCE:+--changed-since "$CHANGED_SINCE"} \
+        --plan-dir "$PLAN_DIR" --detailed-exitcode \
+        --receipt vizier-receipt.json --receipt-md vizier-receipt.md
+      code=$?
+      set -e
+      case "$code" in
+        0) echo "No pending changes." ;;
+        2)
+          echo "The plan has pending changes."
+          if [ "$CI_PIPELINE_SOURCE" = "schedule" ]; then
+            echo "Drift: the cloud no longer matches the committed configuration."
+            exit 1
+          fi
+          ;;
+        3)
+          # Its own code on purpose: a verification refusal is a supply-chain
+          # decision for a different reviewer than a broken plan.
+          echo "Verification refused a module. The receipt says which, and why."
+          exit 3
+          ;;
+        *) exit "$code" ;;
+      esac
+  after_script:
+    # Posted even when the plan failed: the receipt of a refused run is the one
+    # most worth reading. after_script cannot change the job's result, so a note
+    # GitLab refuses is reported here and does not fail the plan.
+    - |
+      if [ "$CI_PIPELINE_SOURCE" = "merge_request_event" ] && [ -f vizier-receipt.md ]; then
+        "$CI_PROJECT_DIR/.vizier-bin/vizier" comment --file vizier-receipt.md
+      fi
+  artifacts:
+    # Plan files can hold secret values. Restrict who may download artifacts
+    # (artifacts:access on GitLab 16.11 and later) if your project is not
+    # private to the people who may see them.
+    when: always
+    expire_in: 1 week
+    paths:
+      - vizier-receipt.json
+      - vizier-receipt.md
+      - .vizier-plans/
+
+plan:merge-request:
+  extends: .vizier-plan
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  variables:
+    # The merge base of the merge request and its target: plan what this
+    # merge request changes, and every unit that depends on it.
+    CHANGED_SINCE: $CI_MERGE_REQUEST_DIFF_BASE_SHA
+
+plan:
+  extends: .vizier-plan
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
+  variables:
+    # What the push changed. The push that creates a branch carries git's null
+    # commit here; Vizier runs every unit for it and the receipt says why.
+    CHANGED_SINCE: $CI_COMMIT_BEFORE_SHA
+
+plan:drift:
+  extends: .vizier-plan
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  # No CHANGED_SINCE: drift is the cloud moving, not the code, so the whole tree.
+
+apply:
+  stage: apply
+  needs: [plan]
+  rules:
+    # A person starts it. Verification says the modules are proven; a human
+    # still says whether this change should ship.
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
+      when: manual
+  environment: production
+  # One apply at a time. Terraform state does not merge.
+  resource_group: production
+  variables:
+    # The SAME set the plan job planned. A unit outside it has no saved plan,
+    # and would be planned afresh at apply time - a plan nobody reviewed.
+    CHANGED_SINCE: $CI_COMMIT_BEFORE_SHA
+  script:
+    - |
+      "$CI_PROJECT_DIR/.vizier-bin/vizier" --dir "$VIZIER_DIR" --auto-approve run-all apply \
+        ${CHANGED_SINCE:+--changed-since "$CHANGED_SINCE"} \
+        --plan-dir "$PLAN_DIR" \
+        --receipt vizier-apply-receipt.json --receipt-md vizier-apply-receipt.md
+  artifacts:
+    # The apply receipts are the audit trail; keep them even when the job failed.
+    when: always
+    expire_in: 90 days
+    paths:
+      - vizier-apply-receipt.json
+      - vizier-apply-receipt.md

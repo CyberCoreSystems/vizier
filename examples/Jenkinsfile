@@ -1,7 +1,7 @@
-// Proof-gated IaC pipeline for Jenkins (declarative).
+// Proof-checked IaC pipeline for Jenkins (declarative).
 //
 // The only thing Jenkins needs to know about Vizier is its exit code:
-//   0 clean · 1 error · 2 changes pending · 3 proof-gate blocked
+//   0 clean · 1 error · 2 changes pending · 3 verification refused
 //
 // The awkward part is Jenkins-specific, not Vizier-specific: `sh` fails the
 // stage on ANY non-zero exit, which would turn "there are changes" - a normal,
@@ -19,7 +19,10 @@ pipeline {
   }
 
   environment {
-    VIZIER_VERSION = '1.0.1'
+    // Pinned, not "latest". A pipeline that installs whatever is newest can
+    // start failing on a day nobody committed anything, and the diff that
+    // explains it lives in somebody else's repository.
+    VIZIER_VERSION = '1.7.0'
     VIZIER_DIR     = 'infrastructure'
     CATALOG_URL    = 'https://www.iac-bazaar.com'
     PLAN_DIR       = '.vizier-plans'
@@ -31,26 +34,26 @@ pipeline {
       steps {
         sh '''
           set -euo pipefail
-          VERSION="${VIZIER_VERSION:-1.0.1}"
-          # The asset name carries the version; the tag is `vizier/v<version>`.
-          ASSET="vizier_${VERSION}_linux_amd64.tar.gz"
-          BASE="https://github.com/CyberCoreSystems/vizier/releases/download/v${VERSION}"
-
-          # Download under the asset's REAL name. checksums.txt refers to files
-          # by that name, so saving it as vizier.tar.gz leaves the checksum with
-          # nothing to match.
-          curl -fsSL -o "$ASSET" "$BASE/$ASSET"
-          curl -fsSL -o checksums.txt "$BASE/checksums.txt"
-
-          # A tool whose whole purpose is verifying what you run has no business
-          # installing itself unverified. Select this asset's line first: passing
-          # the whole file with --ignore-missing skips every entry when the name
-          # is wrong and dies with "no file was verified" -- fail-closed, but the
-          # build never installs and never says which name was wrong.
-          grep -F "$ASSET" checksums.txt | sha256sum --check -
-
-          tar xzf "$ASSET"
-          chmod +x vizier
+          # The official installer, rather than a download rebuilt by hand here.
+          # It resolves the release, picks the archive for this agent's OS and
+          # architecture, and CHECKS it against the release checksums - a tool
+          # whose whole purpose is verifying what you run has no business
+          # installing itself unverified, and the installer refuses rather than
+          # falling back to no verification.
+          #
+          # This block used to be a hand-rolled curl + sha256sum, and so did the
+          # Azure and CodeBuild examples. Each copy carried its own release URL,
+          # so when the download moved repositories every copy kept pointing at
+          # the old one and every example shipped broken. One installer means
+          # one place where that address can be wrong.
+          #
+          # VIZIER_BIN_DIR pins the binary to the workspace on purpose. A
+          # Jenkins agent is shared between jobs; installing into /usr/local/bin
+          # would let this job decide which Vizier every other job on the
+          # machine runs, and the job that broke would be somebody else's.
+          curl -fsSL https://raw.githubusercontent.com/CyberCoreSystems/vizier/main/install.sh \
+            | VIZIER_VERSION="$VIZIER_VERSION" VIZIER_BIN_DIR="$PWD" sh
+          ./vizier version
         '''
       }
     }
@@ -100,9 +103,9 @@ pipeline {
                 env.HAS_CHANGES = 'true'
                 break
               case 3:
-                // Distinguished on purpose: a gate refusal is a supply-chain
+                // Distinguished on purpose: a verification refusal is a supply-chain
                 // decision for a different reviewer than a broken plan.
-                error('Proof-gate blocked: a module could not be proven verified. See the receipt.')
+                error('Verification refused: a module could not be proven verified. See the receipt.')
                 break
               default:
                 error("vizier plan failed (exit ${code})")
@@ -123,7 +126,7 @@ pipeline {
         }
       }
       steps {
-        // The proof-gate says the modules are verified. A human still says
+        // Verification says the modules are proven. A human still says
         // whether this change should ship.
         timeout(time: 60, unit: 'MINUTES') {
           input message: 'Apply the reviewed plan?', ok: 'Apply'
@@ -154,7 +157,7 @@ pipeline {
             """)
             archiveArtifacts artifacts: 'vizier-apply-receipt.json', allowEmptyArchive: true
             if (code == 3) {
-              error('Proof-gate blocked during apply.')
+              error('Verification refused during apply.')
             }
             if (code != 0) {
               error("vizier apply failed (exit ${code})")

@@ -1,7 +1,7 @@
-# Proof-gated IaC pipeline for Azure DevOps.
+# Proof-checked IaC pipeline for Azure DevOps.
 #
 # Vizier's exit code is the whole integration:
-#   0 clean · 1 error · 2 changes pending · 3 proof-gate blocked
+#   0 clean · 1 error · 2 changes pending · 3 verification refused
 #
 # Azure's quirk is that a script task fails the job on ANY non-zero exit, which
 # would make "there are changes" - a normal result - a red build. The plan step
@@ -22,7 +22,16 @@ schedules:
     always: true
 
 variables:
-  VIZIER_VERSION: '1.0.1'
+  # Pinned, not "latest". A pipeline that installs whatever is newest can start
+  # failing on a day nobody committed anything, and the diff that explains it
+  # lives in somebody else's repository.
+  VIZIER_VERSION: '1.7.0'
+  # Where the installer puts the binary. Microsoft-hosted agents do not own
+  # /usr/local/bin, so the installer's own fallback is ~/.local/bin, which is
+  # NOT on PATH for later tasks: the install would report success and the next
+  # task would die with "vizier: command not found". Naming the directory here
+  # and prepending it below is what closes that.
+  VIZIER_BIN: '$(Agent.TempDirectory)/vizier-bin'
   VIZIER_DIR: 'infrastructure'
   CATALOG_URL: 'https://www.iac-bazaar.com'
   PLAN_DIR: '$(Build.ArtifactStagingDirectory)/plans'
@@ -39,22 +48,24 @@ stages:
 
           - script: |
               set -euo pipefail
-              # The asset name carries the version; the tag is `vizier/v<version>`.
-              ASSET="vizier_$(VIZIER_VERSION)_linux_amd64.tar.gz"
-              base="https://github.com/CyberCoreSystems/vizier/releases/download/v$(VIZIER_VERSION)"
-              # Save under the real asset name -- checksums.txt names files that
-              # way, so renaming the download leaves nothing to verify against.
-              curl -fsSL -o "$ASSET" "$base/$ASSET"
-              curl -fsSL -o checksums.txt "$base/checksums.txt"
-              # A tool for verifying what you run should not install itself
-              # unverified. Select this asset's line: --ignore-missing over the
-              # whole file skips every entry when the name is wrong and then dies
-              # with "no file was verified" -- fail-closed, but it never installs.
-              grep -F "$ASSET" checksums.txt | sha256sum --check -
-              tar xzf "$ASSET"
-              chmod +x vizier
-              sudo mv vizier /usr/local/bin/vizier
-              vizier version
+              # The official installer, rather than a download rebuilt by hand
+              # here. It resolves the release, picks the archive for this
+              # agent's OS and architecture, and CHECKS it against the release
+              # checksums - a tool for verifying what you run should not install
+              # itself unverified, and the installer refuses rather than falling
+              # back to no verification.
+              #
+              # This step used to be a hand-rolled curl + sha256sum, and so did
+              # the Jenkins and CodeBuild examples. Each copy carried its own
+              # release URL, so when the download moved repositories every copy
+              # kept pointing at the old one and every example shipped broken.
+              # One installer means one place where that address can be wrong.
+              curl -fsSL https://raw.githubusercontent.com/CyberCoreSystems/vizier/main/install.sh \
+                | VIZIER_VERSION="$(VIZIER_VERSION)" VIZIER_BIN_DIR="$(VIZIER_BIN)" sh
+              # prependpath applies to LATER steps, not this one, so the smoke
+              # test below has to name the path itself.
+              echo "##vso[task.prependpath]$(VIZIER_BIN)"
+              "$(VIZIER_BIN)/vizier" version
             displayName: 'Install vizier'
 
           # Workload-identity federation: no long-lived secrets in the pipeline.
@@ -96,9 +107,9 @@ stages:
                     echo "##vso[task.logissue type=warning]Plan has pending changes."
                     ;;
                   3)
-                    # Surfaced distinctly: a gate refusal routes to a different
+                    # Surfaced distinctly: a verification refusal routes to a different
                     # reviewer than a broken plan.
-                    echo "##vso[task.logissue type=error]Proof-gate blocked: a module could not be proven verified. See the receipt artifact."
+                    echo "##vso[task.logissue type=error]Verification refused: a module could not be proven verified. See the receipt artifact."
                     echo "##vso[task.complete result=Failed;]"
                     exit 1
                     ;;
@@ -124,8 +135,8 @@ stages:
           eq(dependencies.Plan.outputs['plan.vizierplan.hasChanges'], 'true'))
     jobs:
       # A deployment job against an Environment is what gives you the approval
-      # gate: configure approvers on the 'production' environment in Azure DevOps.
-      # The proof-gate says the modules are verified; a human still decides
+      # approval: configure approvers on the 'production' environment in Azure DevOps.
+      # Verification says the modules are proven; a human still decides
       # whether this change ships.
       - deployment: apply
         pool: { vmImage: 'ubuntu-latest' }
@@ -139,15 +150,14 @@ stages:
                 - download: current
                   artifact: vizier-plan
 
+                # Installed again: prependpath lasts for the job, and this is a
+                # different job on a different agent. Same pinned version, so
+                # the apply runs the binary that produced the reviewed plan.
                 - script: |
                     set -euo pipefail
-                    ASSET="vizier_$(VIZIER_VERSION)_linux_amd64.tar.gz"
-                    base="https://github.com/CyberCoreSystems/vizier/releases/download/v$(VIZIER_VERSION)"
-                    curl -fsSL -o "$ASSET" "$base/$ASSET"
-                    curl -fsSL -o checksums.txt "$base/checksums.txt"
-                    grep -F "$ASSET" checksums.txt | sha256sum --check -
-                    tar xzf "$ASSET" && chmod +x vizier
-                    sudo mv vizier /usr/local/bin/vizier
+                    curl -fsSL https://raw.githubusercontent.com/CyberCoreSystems/vizier/main/install.sh \
+                      | VIZIER_VERSION="$(VIZIER_VERSION)" VIZIER_BIN_DIR="$(VIZIER_BIN)" sh
+                    echo "##vso[task.prependpath]$(VIZIER_BIN)"
                   displayName: 'Install vizier'
 
                 - task: AzureCLI@2
@@ -167,7 +177,7 @@ stages:
                              --receipt vizier-apply-receipt.json
                       code=$?
                       if [ "$code" -eq 3 ]; then
-                        echo "##vso[task.logissue type=error]Proof-gate blocked during apply."
+                        echo "##vso[task.logissue type=error]Verification refused during apply."
                       fi
                       exit "$code"
 

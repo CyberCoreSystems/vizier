@@ -5,11 +5,23 @@ Vizier runs an OpenTofu/Terraform unit tree in dependency order - and runs
 whose module is unsigned, unverified, or below the required verification status
 is **blocked before any `tofu apply`** (fail-closed).
 
-It replaces Terragrunt rather than wrapping it. Everything Terragrunt does,
-Vizier does - one `vizier.hcl` per unit, `include` for DRY config, `dependency`
+**It reads your existing `terragrunt.hcl`.** Point it at the tree you already
+have and it discovers the units in place - no renames, no migration, no second
+copy of your configuration to keep in step. `get_terragrunt_dir()`,
+`get_parent_terragrunt_dir()` and `terragrunt_version_constraint` all evaluate,
+because a real repository is full of them.
+
+Everything Terragrunt does, Vizier does - `include` for DRY config, `dependency`
 blocks that thread outputs, run-all across a dependency graph - and then it does
-the part Terragrunt has never done: it refuses to run a module it cannot
-verify.
+the part Terragrunt has never done: it refuses to run a module it cannot verify.
+
+That ordering is deliberate. Orchestration is table stakes; the incumbent gives
+it away. Parity is what makes trying this cost one command instead of a
+migration. The refusal is the reason to bother.
+
+A directory holding both `vizier.hcl` and `terragrunt.hcl` is one unit, and the
+`vizier.hcl` wins: it is the file you wrote deliberately, and silently running
+the other one would apply something you did not choose.
 
 **On what is and is not novel here.** Refusing to execute an artifact whose
 signature does not verify against a pinned key is not a new idea, and this
@@ -47,20 +59,13 @@ curl -fsSL https://raw.githubusercontent.com/CyberCoreSystems/vizier/main/instal
 [releases](https://github.com/CyberCoreSystems/vizier/releases) page, unpack, and
 put `vizier` on your `PATH`.
 
-**From source**:
-
-```bash
-go build -o dist/vizier .
-./dist/vizier version
-```
+**From source** - there is none. Vizier is proprietary: the binary is free to
+download and free to use, and no source code is published, for Local or for
+Central. [`LICENSE`](LICENSE) is the authority on what installing grants you.
 
 Point Vizier at a specific engine with `--tofu-bin /path/to/tofu` or the
 `VIZIER_TOFU_BIN` environment variable (default: auto-detect `tofu` then
 `terraform`).
-
-Releases are cut in the PUBLIC repo by pushing a `vX.Y.Z` tag. Regenerate it
-first with `bash scripts/vizier-public-repo.sh`, which verifies the export builds
-and passes its tests under the rewritten module path before you push.
 
 ## Commands
 
@@ -68,7 +73,10 @@ and passes its tests under the rewritten module path before you push.
 vizier init                          # alias of plan: verify + generate files + tofu init + plan
 vizier plan | apply | destroy        # act on the single unit in --dir
 vizier run-all <plan|apply|destroy>  # DAG-ordered across every unit under --dir
+vizier comment                       # post the run receipt to the GitLab merge request, as one note
 vizier verify                        # verification ONLY - report each unit's status, run no tofu
+vizier admit [<dir>]                 # check plain .tf roots against vizier-policy.hcl; no vizier.hcl needed
+vizier lease serve                   # the reference lease server an admission receipt is checked against
 vizier exec -- <command>             # run a command in a unit's resolved context, verified first
 
 vizier certify [--wait]              # verify this COMMIT in a real sandbox; returns a receipt
@@ -93,12 +101,23 @@ vizier central changes               # what is waiting to be reviewed
 vizier central propose               # raise a change, pinned to a commit
 vizier central review <id> --approve # somebody ELSE approves it
 vizier central show <id>             # its reviews, its checks, and whether it may be applied
+vizier central serve                 # run the control plane itself; also: init, token, password
+vizier central demo                  # fill an empty control plane with an estate worth looking at
+
+vizier central identity                 # configure single sign-on, from the host
+vizier central identity providers       # the ways in, and which of them cannot let anybody in yet
+vizier central identity add-provider    # add or update one: OIDC (Entra ID), SAML or LDAP
+vizier central identity delete-provider # remove one
+vizier central identity mappings        # which directory group grants which Vizier role
+vizier central identity map | unmap     # map a group to a role, or remove that mapping
+vizier central identity env             # what to set in the environment, and register at the IdP
 
 vizier browse [<repo>...]            # what modules a repository holds; pipes into scaffold
 vizier find [--json] [--dag]         # what is in this tree, as data
 vizier list [-l|-T|--format dot]     # what is in this tree, for reading
 vizier info print [--json]           # the resolved context: tree, checks, catalog, keys, engine
 vizier info proof                    # the floor each unit demands before it will run
+vizier ui                            # the same engine in a browser, bound to 127.0.0.1
 vizier mcp                           # serve this tree to an AI assistant (read-only)
 vizier backend bootstrap [--dry-run] # create the state store remote_state points at
 vizier backend delete                # delete ONE unit's state object, after backing it up
@@ -112,6 +131,12 @@ vizier hcl validate [--json]         # check every config, reporting all problem
 vizier hcl fmt [--check]             # format vizier.hcl files (also: vizier hclfmt)
 vizier version
 ```
+
+Every `vizier central` line above except the bare `vizier central` itself is in
+the **Central build only**. Vizier Local carries none of that code - not
+disabled, not present - so it answers any of them with what Central is and where
+to buy it. The same is true of `vizier certify change` and of `run-all --change`
+/ `--ref`, which parse in Local and then say so.
 
 An alternative executor, proved the way a module is:
 
@@ -146,6 +171,10 @@ Global flags:
 | `--auto-approve` | `false` | Skip the confirmation prompt for `apply`/`destroy`. Required where there is no terminal, so CI states its intent rather than a closed stdin being read as consent. |
 | `--offline` | `false` | Fall back to `vizier.lock` when the catalog is unreachable. Off by default: a network failure must not silently downgrade verification. An offline proof is marked as such in the receipt. |
 | `--token` | - | Registry token for this run, instead of the stored one. Beats `VIZIER_TOKEN`, which beats `~/.vizier/credentials.json`. |
+| `--feature` | - | Set a feature flag as `NAME=VALUE`, overriding the `feature {}` default. Repeatable; read in config as `feature.<name>.value`. |
+| `--trusted-key` | - | Public key file or directory to ALSO accept module signatures from. Repeatable. The built-in IaC Bazaar key stays trusted and cannot be removed. |
+| `--source-map` | - | Rewrite a source prefix before fetching, as `SOURCE=REPLACEMENT`. Repeatable; the longest matching prefix wins. |
+| `--source-update` | `false` | Re-fetch client modules even when a cached copy is present |
 
 `run-all` flags:
 
@@ -158,11 +187,15 @@ Global flags:
 | `--retries` | `1` | Attempts per engine command; >1 retries known-transient failures |
 | `--receipt` | - | Write a JSON run receipt |
 | `--receipt-md` | - | Write a Markdown summary, for a PR comment |
+| `--changed-since` | - | Plan or apply only the units the changes since this git ref reach, and every unit that depends on them. See "Planning only what a change touches" below. |
 
 `run-all` also takes `--provider-cache DIR` (one shared Terraform plugin cache
 for the whole tree, instead of every unit downloading the same provider),
 `--queue-include-dir` / `--queue-exclude-dir` / `--queue-exclude-external` /
-`--queue-ignore-errors`, and `--feature NAME=VALUE`.
+`--queue-ignore-errors`. `--feature NAME=VALUE` is in the global table above, not
+here: it is accepted by `plan`, `apply`, `exec` and the rest as well, so a
+pipeline that sets it on `run-all` alone leaves every other command reading the
+declared default.
 
 Anything after `--` is forwarded verbatim to tofu, so `-target`, `-refresh=false`
 and the rest still work:
@@ -187,6 +220,63 @@ Exit codes are a contract with CI: **0** ok, **1** error, **2** plan has pending
 changes, **3** verification refused. 2 mirrors `terraform plan
 -detailed-exitcode`; 3 is separate so a supply-chain refusal routes to a
 different reviewer than a broken plan.
+
+### Planning only what a change touches
+
+`run-all plan --changed-since origin/main` plans the units a change can reach
+instead of the whole tree. A unit is selected when a changed file is:
+
+- inside its directory;
+- a file it inherits through an `include`;
+- inside the directory tree of its local module source;
+- in a directory above it, where `find_in_parent_folders` can see it - which is
+  how an `env.hcl` or a `root.hcl` reaches every unit beneath it; or
+- part of a unit it depends on, through a `dependency` block or `dependencies`.
+
+Before anything runs it prints each selected unit and why, and the receipt
+records the same list beside how many units the tree holds, so a partial run
+never reads like a whole one.
+
+It errs towards running more. A changed file inside the tree that no rule ties
+to a unit runs every unit, and names the file that caused it. Docs and CI
+configuration (`*.md`, `.github/`, `LICENSE` and the like) are the only files
+set aside. A unit whose config the change deleted is reported, never destroyed:
+its resources are still there. For the same reason `destroy` refuses the flag,
+because for a destroy, running more means destroying more.
+
+It needs history. In CI set `fetch-depth: 0` on `actions/checkout`; without the
+base commit the run stops with an error rather than plan nothing. The one input
+it cannot see is a file outside the tree read by an explicit path
+(`read_terragrunt_config("../../other/x.hcl")`, or `file()` of a path
+elsewhere). A tree that reads files that way should run without it.
+
+### In a pipeline: GitHub and GitLab
+
+The receipt's Markdown summary (`--receipt-md`) is written to be the pull
+request comment. For a plan it carries, in this order: whether
+`--changed-since` scoped the run and why each unit ran; what each unit's plan
+does, with destroys and replacements first and any plan that could not be read
+beside them, every resource listed by address; then the admission evidence for
+each module. A plan that could not be read says "not known", never "no
+changes", and resources are named without their attribute values.
+
+- **GitHub:** the Action in this repository (`action.yml`) runs the command and
+  keeps ONE comment on the pull request, edited on every push. See
+  [`examples/github-actions.yml`](examples/github-actions.yml).
+- **GitLab:** [`examples/gitlab-ci.yml`](examples/gitlab-ci.yml) plans merge
+  requests with `--changed-since $CI_MERGE_REQUEST_DIFF_BASE_SHA`, and
+  `vizier comment` keeps one receipt note on the merge request. It edits only a
+  note it wrote itself, and needs `VIZIER_GITLAB_TOKEN`: a project access token
+  with the `api` scope and the Reporter role (`CI_JOB_TOKEN` cannot write
+  notes). Outside a merge request pipeline it says there is nothing to comment
+  on and exits 0.
+- **Anything else** reads the exit code - 0, 1, 2 for pending changes, 3 for a
+  refused module - as the Jenkins, Azure Pipelines and CodeBuild examples do.
+
+Give the plan job and the apply job the same `--changed-since`, and carry the
+plan directory from one to the other, so the apply runs exactly the plans that
+were reviewed. A unit outside the plan's set has no saved plan and would be
+planned afresh at apply time.
 
 ## Paid modules
 
@@ -480,14 +570,27 @@ fix your modules or your policy, and waiting will not help - it exits 3 like
 every other policy refusal, so it reaches whoever owns the policy rather than
 whoever handles broken tools.
 
+**What `--lease` buys you today, stated precisely.** `vizier admit` acquires the
+lease and gives it back in the same command. That is right for what `admit` is:
+a check, and a check that held the key until the process exited would block the
+very apply it just cleared. So what the flag gets you is the server's verdict,
+which is the half the operator does not control, and that is the whole point of
+the section above. What it does not get you is a serialised apply, because that is a
+different command: holding the key from plan through apply is a longer lifetime
+than a check has, so it belongs in the step that applies. `vizier apply --lease
+<url>` and `vizier run-all apply --lease <url>` take a lease on each unit's state
+address, hold it for the whole run and release it afterwards; `destroy` does the
+same. Plan takes none, and says so rather than staying silent: a plan persists no
+state, so two of them cannot collide.
+
 The key is a **hash** of your state backend address, never the address itself:
 that names a bucket and a path in your account, and a lease server has no
 business knowing either. It is keyed on the backend rather than the directory
 because two checkouts of one repository are two directories and one piece of
 infrastructure. One caveat, stated rather than discovered: the backend block
-does not include the workspace, so two workspaces of one root share a key and
-will wait for each other. Over-locking delays a run; under-locking corrupts
-state.
+does not include the workspace, so two workspaces of one root derive the same
+key, and anything that holds that key across a run will make them wait for each
+other. Over-locking delays a run; under-locking corrupts state.
 
 The bundled server is the reference one and says so: single node, in memory,
 and restarting it frees every held lease.
@@ -656,6 +759,46 @@ A registered key is accepted for any module whose signature it covers, and the
 run receipt records **which** key verified each module, because "signed" stops
 being one fact once more than one publisher is trusted.
 
+### Signing a module your team wrote
+
+Registering a key says whose word you accept. Naming a bundle says which module
+to demand a word about. Both halves are needed, and the second one is per unit:
+
+```bash
+# The digest is the one Vizier prints for that source: run it once unpinned and
+# read the source_sha256 line. You sign a file naming that digest, not the tree
+# itself - a tree hash is not the hash of any file, so there is nothing to hand
+# cosign that would make it carry the tree digest directly.
+echo "$DIGEST" > module.digest
+cosign sign-blob --key acme.key --bundle module.sigbundle.json module.digest
+```
+
+```hcl
+terraform {
+  source = "git::https://github.com/acme/mods.git//vpc?ref=v1.2.0"
+}
+
+verify {
+  # A trusted key must have vouched for exactly the tree that was fetched.
+  signature = "module.sigbundle.json"
+}
+```
+
+The bundle is checked **after** the fetch, against the digest of what actually
+arrived, and every way of failing refuses the run: no bundle, an unreadable one,
+one signed over different bytes, or one signed by a key this tree does not trust.
+A policy that asks for a signature and proceeds without one is worse than not
+asking, because it puts a line in the config and a claim in the receipt that
+nothing stands behind.
+
+Only the bundle ships with the unit; `module.digest` is a signing input, not an
+artifact, because the digest is recomputed from what was actually fetched. A
+bundle over the tree digest itself is accepted too, which is the shape catalog
+modules use.
+
+`signature` and `source_sha256` compose. Set both and both must hold - a
+signature does not excuse a pin that no longer matches.
+
 Three properties worth knowing, because they are deliberate:
 
 - **Keys load from local files only.** Never from the catalog, never over the
@@ -689,9 +832,13 @@ terraform {
 }
 
 verify {
-  # Pin what you expect. No catalog and no signing key needed: you declare what
-  # the code should be, and code that is not that does not run.
-  source_sha256 = "9f2c…"
+  # Strongest: a key you trust vouched for this tree. See "Trusting your own
+  # publisher keys" - this is the option that answers WHO, not just WHAT.
+  signature = "module.sigbundle.json"
+
+  # Or pin what you expect. No catalog and no signing key needed: you declare
+  # what the code should be, and code that is not that does not run.
+  # source_sha256 = "9f2c…"
 
   # Or admit a whole repo without checking anything:
   # allow_unverified = ["git::https://github.com/acme/mods.git"]
@@ -700,7 +847,12 @@ verify {
 }
 ```
 
-With none of the three, `enforce` refuses and tells you all three ways forward.
+A pin and a signature answer different questions. `source_sha256` says the bytes
+are the ones somebody wrote down; it cannot say who vouched for them, and the
+person who writes the pin is usually the person running the code. A signature is
+the one that survives someone else changing the module.
+
+With none of the four, `enforce` refuses and tells you all four ways forward.
 An unpinned admission is marked `unpinned` in the receipt - a bypass should never
 be invisible.
 

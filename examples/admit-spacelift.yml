@@ -1,6 +1,6 @@
 # Vizier admit inside Spacelift.
 #
-# Spacelift gates the PLAN with Rego. This adds the question its policy engine
+# Spacelift checks the PLAN with Rego. This adds the question its policy engine
 # structurally cannot answer: was the module's code signed by a publisher you
 # trust, and does its evidence clear your floor. Rego sees the plan JSON; it
 # never sees an artifact signature.

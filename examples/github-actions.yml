@@ -1,4 +1,4 @@
-# A proof-gated IaC pipeline.
+# A proof-checked IaC pipeline.
 #
 # Copy into .github/workflows/ of the repo that holds your unit tree.
 #
@@ -40,8 +40,12 @@ jobs:
           role-to-assume: ${{ vars.AWS_PLAN_ROLE }}   # read-only role for plan
           aws-region: ${{ vars.AWS_REGION }}
 
+      # Pin a tag that was actually published. A `uses:` naming a tag that does
+      # not exist fails with "Unable to resolve action" before a single step
+      # runs, and the message names the ref rather than the mistake, so the
+      # first thing it looks like is a broken action rather than a stale pin.
       - id: vizier
-        uses: CyberCoreSystems/vizier@v1.0.1
+        uses: CyberCoreSystems/vizier@v1.7.0
         with:
           action: plan
           dir: infrastructure
@@ -67,7 +71,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     # A GitHub environment with required reviewers is what turns this into an
-    # approval gate. The proof-gate says the modules are verified; a human still
+    # approval step. Verification says the modules are proven; a human still
     # says whether this change should ship.
     environment: production
     steps:
@@ -84,12 +88,12 @@ jobs:
           role-to-assume: ${{ vars.AWS_APPLY_ROLE }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      - uses: CyberCoreSystems/vizier@v1.0.1
+      - uses: CyberCoreSystems/vizier@v1.7.0
         with:
           action: apply
           dir: infrastructure
           plan-dir: .vizier-plans
           # enforce is the default and should stay. `warn` runs modules that
-          # failed the gate; the receipt records it as a bypass, but a pipeline
-          # that warns and proceeds is not a gate.
+          # failed verification; the receipt records it as a bypass, but a pipeline
+          # that warns and proceeds is not enforcement.
           verify-mode: enforce

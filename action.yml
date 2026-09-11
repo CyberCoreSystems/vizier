@@ -1,4 +1,4 @@
-name: 'Vizier - proof-gated IaC'
+name: 'Vizier - proof-checked IaC'
 description: >-
   Run OpenTofu/Terraform across a unit tree, refusing to apply any module that
   cannot be proven verified, and emit a run receipt anyone can re-check.
@@ -20,17 +20,20 @@ inputs:
   version:
     description: >-
       Vizier release to use: a release TAG, or "latest". The tag form follows the
-      repository - `vizier/v1.0.1` in the monorepo (Go's nested-module
-      convention), `v1.0.1` in the standalone repo. "latest" resolves to the most
+      repository - `vizier/vX.Y.Z` in the monorepo (Go's nested-module
+      convention), `vX.Y.Z` in the standalone repo. "latest" resolves to the most
       recent release, which in a monorepo may be a release of something else, so
-      pin the tag in anything you depend on.
+      pin the tag in anything you depend on. Pin a tag that was actually
+      published: a `uses:` naming a tag that does not exist fails with "Unable to
+      resolve action" before a single step runs, and the message names the ref
+      rather than the mistake.
     required: false
     default: 'latest'
   verify-mode:
     description: >-
       enforce | warn | off. Leave this on enforce in CI. `warn` still runs
-      modules that failed the gate - the receipt records that as a bypass, but a
-      pipeline that warns and proceeds is not a gate.
+      modules that failed verification - the receipt records that as a bypass, but a
+      pipeline that warns and proceeds is not enforcement.
     required: false
     default: 'enforce'
   catalog-url:
@@ -57,10 +60,24 @@ inputs:
       Post the receipt summary as a PR comment. Needs pull-requests: write.
     required: false
     default: 'true'
+  changed-since:
+    description: >-
+      Plan or apply only the units the changes since this git ref reach, and
+      every unit that depends on them (a destroy refuses it). On a pull request
+      pass the base commit (github.event.pull_request.base.sha); on a push,
+      github.event.before - the push that creates a branch has no earlier
+      commit, so every unit runs.
+      Needs that history in the checkout - set fetch-depth: 0 on
+      actions/checkout - or the run stops with an error rather than plan
+      nothing. Give an apply job the same ref as its plan job, so it applies
+      the set that was reviewed; the receipt names the units that ran, and
+      why each one did.
+    required: false
+    default: ''
 
 outputs:
   exit-code:
-    description: '0 ok, 1 error, 2 pending changes, 3 proof-gate blocked'
+    description: '0 ok, 1 error, 2 pending changes, 3 verification refused'
     value: ${{ steps.run.outputs.exit-code }}
   has-changes:
     description: 'true when the plan found pending changes'
@@ -91,10 +108,10 @@ runs:
           tag=$(gh release list --repo "$GITHUB_ACTION_REPOSITORY" --limit 1 --json tagName -q '.[0].tagName')
         fi
         # Release assets carry the VERSION in their name -
-        # `vizier_1.0.1_linux_amd64.tar.gz`, not `vizier_linux_amd64.tar.gz`.
+        # `vizier_1.7.0_linux_amd64.tar.gz`, not `vizier_linux_amd64.tar.gz`.
         # Without it the --pattern below matches nothing and the action cannot
-        # install at all. The tag is `vizier/v1.0.1` in the monorepo (Go's
-        # nested-module convention) and `v1.0.1` standalone, so strip whichever
+        # install at all. The tag is `vizier/vX.Y.Z` in the monorepo (Go's
+        # nested-module convention) and `vX.Y.Z` standalone, so strip whichever
         # prefix is actually there rather than assuming one.
         ver="${tag##*/}"; ver="${ver#v}"
         asset="vizier_${ver}_${os}_${arch}.${ext}"
@@ -134,6 +151,7 @@ runs:
         VZ_PLAN_DIR: ${{ inputs.plan-dir }}
         VZ_DETAILED: ${{ inputs.detailed-exitcode }}
         VZ_RECEIPT: ${{ inputs.receipt }}
+        VZ_CHANGED_SINCE: ${{ inputs.changed-since }}
       run: |
         set -uo pipefail
         # --auto-approve because a runner has no terminal. apply and destroy
@@ -143,6 +161,9 @@ runs:
               run-all "$VZ_ACTION" --receipt "$VZ_RECEIPT" --receipt-md vizier-receipt.md)
         [ -n "$VZ_PLAN_DIR" ] && args+=(--plan-dir "$VZ_PLAN_DIR")
         [ "$VZ_DETAILED" = "true" ] && args+=(--detailed-exitcode)
+        # Passed through as given. For git's null commit (the push that
+        # creates a branch) vizier runs every unit, and the receipt says why.
+        [ -n "$VZ_CHANGED_SINCE" ] && args+=(--changed-since "$VZ_CHANGED_SINCE")
 
         # `set -e` is deliberately OFF here: exit 2 means "there are changes",
         # which is a result to report, not a failure to abort on.
@@ -151,17 +172,17 @@ runs:
         echo "has-changes=$([ "$code" -eq 2 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
         [ -f vizier-receipt.md ] && cat vizier-receipt.md >> "$GITHUB_STEP_SUMMARY"
 
-        # 3 is the proof-gate refusing. It fails the job on purpose and is
+        # 3 is verification refusing. It fails the job on purpose and is
         # surfaced distinctly so it can be routed to a different reviewer than a
         # broken plan.
         if [ "$code" -eq 3 ]; then
-          echo "::error title=Proof-gate blocked::A module could not be proven verified. See the receipt."
+          echo "::error title=Verification refused::A module could not be proven verified. See the receipt."
           exit 3
         fi
         # Anything that is not a code this Action understands must FAIL. The
         # tail used to be `[ "$code" -eq 1 ] && exit 1; exit 0`, so a crash, a
         # signal (130 on cancel, 137 on OOM) or any future code fell through to
-        # a green step. A CI gate whose failure mode is "looks fine" is the one
+        # a green step. A CI check whose failure mode is "looks fine" is the one
         # kind this project cannot ship.
         case "$code" in
           0) exit 0 ;;

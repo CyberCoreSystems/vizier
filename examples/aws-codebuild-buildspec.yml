@@ -1,4 +1,4 @@
-# Proof-gated IaC on AWS - CodeBuild buildspec.
+# Proof-checked IaC on AWS - CodeBuild buildspec.
 #
 # NOTE ON SERVICE CHOICE: CodeDeploy is not the right place for this. CodeDeploy
 # deploys APPLICATIONS to EC2/Lambda/ECS through lifecycle hooks on instances;
@@ -8,7 +8,7 @@
 # skeleton is at the bottom.
 #
 # Vizier's exit code is the integration:
-#   0 clean · 1 error · 2 changes pending · 3 proof-gate blocked
+#   0 clean · 1 error · 2 changes pending · 3 verification refused
 #
 # CodeBuild's quirk: a phase fails on any non-zero exit from its last command,
 # and `set -e` aborts on the first. So the code is captured, acted on, and the
@@ -19,7 +19,10 @@ version: 0.2
 
 env:
   variables:
-    VIZIER_VERSION: '1.0.1'
+    # Pinned, not "latest". A pipeline that installs whatever is newest can
+    # start failing on a day nobody committed anything, and the diff that
+    # explains it lives in somebody else's repository.
+    VIZIER_VERSION: '1.7.0'
     VIZIER_DIR: 'infrastructure'
     CATALOG_URL: 'https://www.iac-bazaar.com'
     # VIZIER_ACTION is set per CodeBuild project: 'plan' or 'apply'.
@@ -33,18 +36,23 @@ phases:
     commands:
       - |
         set -euo pipefail
-        # The asset name carries the version; the tag is `vizier/v<version>`.
-        ASSET="vizier_${VIZIER_VERSION}_linux_amd64.tar.gz"
-        base="https://github.com/CyberCoreSystems/vizier/releases/download/v${VIZIER_VERSION}"
-        # Save under the real asset name -- checksums.txt names files that way.
-        curl -fsSL -o "$ASSET" "$base/$ASSET"
-        curl -fsSL -o checksums.txt "$base/checksums.txt"
-        # A tool for verifying what you run should not install itself unverified.
-        # Selecting this asset's line matters: --ignore-missing over the whole
-        # file skips every entry when the name is wrong and dies with "no file was
-        # verified" -- fail-closed, but it never installs.
-        grep -F "$ASSET" checksums.txt | sha256sum --check -
-        tar xzf "$ASSET" && chmod +x vizier && mv vizier /usr/local/bin/
+        # The official installer, rather than a download rebuilt by hand here.
+        # It resolves the release, picks the archive for this container's OS and
+        # architecture, and CHECKS it against the release checksums - a tool for
+        # verifying what you run should not install itself unverified, and the
+        # installer refuses rather than falling back to no verification.
+        #
+        # This step used to be a hand-rolled curl + sha256sum, and so did the
+        # Jenkins and Azure examples. Each copy carried its own release URL, so
+        # when the download moved repositories every copy kept pointing at the
+        # old one and every example shipped broken. One installer means one
+        # place where that address can be wrong.
+        #
+        # No VIZIER_BIN_DIR here: a CodeBuild container runs as root, so the
+        # installer's default /usr/local/bin is writable and already on PATH.
+        curl -fsSL https://raw.githubusercontent.com/CyberCoreSystems/vizier/main/install.sh \
+          | VIZIER_VERSION="$VIZIER_VERSION" sh
+        vizier version
       - |
         set -euo pipefail
         curl -fsSL -o tofu.zip \
@@ -90,7 +98,7 @@ phases:
             code=0
             ;;
           3)
-            echo "PROOF-GATE BLOCKED: a module could not be proven verified."
+            echo "VERIFICATION REFUSED: a module could not be proven verified."
             echo "See vizier-receipt.json in the build artifacts."
             ;;
         esac
@@ -118,7 +126,7 @@ artifacts:
 #                       in:   source        out: plan_output   (plans + receipt)
 #
 #   stage "Approve"  -> Manual approval action
-#                       The proof-gate says the modules are verified; a human
+#                       Verification says the modules are proven; a human
 #                       still says whether this change should ship. Point the
 #                       reviewer at the receipt in plan_output.
 #

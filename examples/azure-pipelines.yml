@@ -25,7 +25,7 @@ variables:
   # Pinned, not "latest". A pipeline that installs whatever is newest can start
   # failing on a day nobody committed anything, and the diff that explains it
   # lives in somebody else's repository.
-  VIZIER_VERSION: '1.7.0'
+  VIZIER_VERSION: '1.7.1'
   # Where the installer puts the binary. Microsoft-hosted agents do not own
   # /usr/local/bin, so the installer's own fallback is ~/.local/bin, which is
   # NOT on PATH for later tasks: the install would report success and the next

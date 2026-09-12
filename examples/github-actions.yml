@@ -45,7 +45,7 @@ jobs:
       # runs, and the message names the ref rather than the mistake, so the
       # first thing it looks like is a broken action rather than a stale pin.
       - id: vizier
-        uses: CyberCoreSystems/vizier@v1.7.0
+        uses: CyberCoreSystems/vizier@v1.7.1
         with:
           action: plan
           dir: infrastructure
@@ -88,7 +88,7 @@ jobs:
           role-to-assume: ${{ vars.AWS_APPLY_ROLE }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      - uses: CyberCoreSystems/vizier@v1.7.0
+      - uses: CyberCoreSystems/vizier@v1.7.1
         with:
           action: apply
           dir: infrastructure

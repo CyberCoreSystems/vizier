@@ -22,7 +22,7 @@ pipeline {
     // Pinned, not "latest". A pipeline that installs whatever is newest can
     // start failing on a day nobody committed anything, and the diff that
     // explains it lives in somebody else's repository.
-    VIZIER_VERSION = '1.7.1'
+    VIZIER_VERSION = '1.7.2'
     VIZIER_DIR     = 'infrastructure'
     CATALOG_URL    = 'https://www.iac-bazaar.com'
     PLAN_DIR       = '.vizier-plans'

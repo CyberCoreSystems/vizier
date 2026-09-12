@@ -35,7 +35,7 @@ stages: [plan, apply]
 variables:
   # Pinned, not "latest". A pipeline that installs whatever is newest can start
   # failing on a day nobody committed anything.
-  VIZIER_VERSION: '1.7.1'
+  VIZIER_VERSION: '1.7.2'
   VIZIER_DIR: infrastructure
   PLAN_DIR: .vizier-plans
   # --changed-since needs the merge base in the clone, and GitLab clones only

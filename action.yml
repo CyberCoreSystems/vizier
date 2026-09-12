@@ -108,7 +108,7 @@ runs:
           tag=$(gh release list --repo "$GITHUB_ACTION_REPOSITORY" --limit 1 --json tagName -q '.[0].tagName')
         fi
         # Release assets carry the VERSION in their name -
-        # `vizier_1.7.1_linux_amd64.tar.gz`, not `vizier_linux_amd64.tar.gz`.
+        # `vizier_1.7.2_linux_amd64.tar.gz`, not `vizier_linux_amd64.tar.gz`.
         # Without it the --pattern below matches nothing and the action cannot
         # install at all. The tag is `vizier/vX.Y.Z` in the monorepo (Go's
         # nested-module convention) and `vX.Y.Z` standalone, so strip whichever

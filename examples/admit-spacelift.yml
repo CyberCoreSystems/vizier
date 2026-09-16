@@ -11,7 +11,9 @@ version: "1"
 
 before_init:
   # Fetched by checksum, not by a moving tag. A supply-chain check installed
-  # from an unverified download would be an odd way to start.
+  # from an unverified download would be an odd way to start. Downloading Vizier
+  # needs a free IaC Bazaar account: set IACBAZAAR_TOKEN as a secret environment
+  # variable on the stack (https://www.iac-bazaar.com/account/tokens).
   - |
     curl -fsSL https://raw.githubusercontent.com/CyberCoreSystems/vizier/main/install.sh | sh
   # Admission before anything is downloaded. A refusal here costs no provider

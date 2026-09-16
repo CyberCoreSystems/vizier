@@ -44,23 +44,27 @@ cluster and no control plane.
 No runtime dependencies beyond a `tofu` (or `terraform`) on `PATH`.
 
 
-**Download a release** - Linux, macOS and Windows, amd64 and arm64:
-<https://github.com/CyberCoreSystems/vizier/releases/latest>
+**Vizier is free, and downloading it needs a free IaC Bazaar account.** Create
+one at <https://www.iac-bazaar.com/signup>.
 
-**One-line install** (Linux/macOS) - verifies the download against the release
-checksums and refuses to install if it cannot:
+**Download** - Linux, macOS and Windows, amd64 and arm64, from your account:
+<https://www.iac-bazaar.com/account>. Each archive is listed with its sha256.
+
+**One-line install** (Linux/macOS) - with an account token from
+<https://www.iac-bazaar.com/account/tokens>. It verifies the download against the
+published digest and refuses to install if it cannot:
 
 ```bash
+export IACBAZAAR_TOKEN=iacb_...
 curl -fsSL https://raw.githubusercontent.com/CyberCoreSystems/vizier/main/install.sh | sh
 ```
 
-**Prebuilt binaries** - download a `vizier_<version>_<os>_<arch>` archive
-(linux/darwin/windows, amd64/arm64) from the
-[releases](https://github.com/CyberCoreSystems/vizier/releases) page, unpack, and
-put `vizier` on your `PATH`.
+**In CI** - store the token as a secret named `IACBAZAAR_TOKEN`. The GitHub Action
+takes it as `token:`, and every example in [`examples/`](examples) shows where it
+goes on its platform.
 
 **From source** - there is none. Vizier is proprietary: the binary is free to
-download and free to use, and no source code is published, for Local or for
+download with an account and free to use, and no source code is published, for Local or for
 Central. [`LICENSE`](LICENSE) is the authority on what installing grants you.
 
 Point Vizier at a specific engine with `--tofu-bin /path/to/tofu` or the
@@ -606,7 +610,7 @@ demands before anything runs, and what happened last Tuesday.
 your Postgres.
 
 **It is a commercial product and is not in this build.** Vizier Local, which is
-everything above, is free to download and free to use, forever. Central is licensed per team:
+everything above, is free to download with an account and free to use. Central is licensed per team:
 <https://www.iac-bazaar.com/pricing>. What follows describes what it does, so
 you can tell whether you need it.
 

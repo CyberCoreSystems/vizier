@@ -67,6 +67,11 @@ stages:
               echo "##vso[task.prependpath]$(VIZIER_BIN)"
               "$(VIZIER_BIN)/vizier" version
             displayName: 'Install vizier'
+            # Downloading Vizier needs a free IaC Bazaar account. Keep an account
+            # token (https://www.iac-bazaar.com/account/tokens) as a SECRET
+            # pipeline variable; secrets reach a script only when mapped here.
+            env:
+              IACBAZAAR_TOKEN: $(IACBAZAAR_TOKEN)
 
           # Workload-identity federation: no long-lived secrets in the pipeline.
           - task: AzureCLI@2
@@ -159,6 +164,8 @@ stages:
                       | VIZIER_VERSION="$(VIZIER_VERSION)" VIZIER_BIN_DIR="$(VIZIER_BIN)" sh
                     echo "##vso[task.prependpath]$(VIZIER_BIN)"
                   displayName: 'Install vizier'
+                  env:
+                    IACBAZAAR_TOKEN: $(IACBAZAAR_TOKEN)
 
                 - task: AzureCLI@2
                   displayName: 'vizier run-all apply (from the reviewed plans)'

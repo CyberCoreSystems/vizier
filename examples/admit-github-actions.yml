@@ -12,7 +12,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Downloading Vizier needs a free IaC Bazaar account: store an account
+      # token (https://www.iac-bazaar.com/account/tokens) as a repository secret.
       - name: Install vizier
+        env:
+          IACBAZAAR_TOKEN: ${{ secrets.IACBAZAAR_TOKEN }}
         run: curl -fsSL https://raw.githubusercontent.com/CyberCoreSystems/vizier/main/install.sh | sh
 
       # Admission BEFORE init: a refused module costs no provider download.

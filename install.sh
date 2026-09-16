@@ -1,15 +1,24 @@
 #!/bin/sh
 # Install Vizier.
 #
+#   export IACBAZAAR_TOKEN=iacb_...
 #   curl -fsSL https://raw.githubusercontent.com/CyberCoreSystems/vizier/main/install.sh | sh
 #
+# Vizier is free, and downloading it needs a free IaC Bazaar account. Create one
+# at https://www.iac-bazaar.com/signup, then a token at
+# https://www.iac-bazaar.com/account/tokens. In CI, store the token as a secret.
+#
 # Env:
-#   VIZIER_VERSION  version to install (default: latest release)
-#   VIZIER_BIN_DIR  install directory (default: /usr/local/bin, or ~/.local/bin
-#                   when that is not writable)
+#   IACBAZAAR_TOKEN  account token (required)
+#   VIZIER_VERSION   version to install (default: the current release)
+#   VIZIER_BIN_DIR   install directory (default: /usr/local/bin, or ~/.local/bin
+#                    when that is not writable)
+#   IACBAZAAR_URL    site to download from (default: https://www.iac-bazaar.com)
 set -eu
 
-REPO="CyberCoreSystems/vizier"
+SITE="${IACBAZAAR_URL:-https://www.iac-bazaar.com}"
+SITE="${SITE%/}"
+TOKEN="${IACBAZAAR_TOKEN:-}"
 BIN_DIR="${VIZIER_BIN_DIR:-}"
 
 die() { echo "vizier install: $*" >&2; exit 1; }
@@ -17,12 +26,20 @@ need() { command -v "$1" >/dev/null 2>&1 || die "$1 is required but not installe
 
 need uname
 need tar
+need sed
+
+[ -n "$TOKEN" ] || die "IACBAZAAR_TOKEN is not set. Vizier is free, and downloading it needs an IaC Bazaar account: create one at $SITE/signup, then a token at $SITE/account/tokens, and export it as IACBAZAAR_TOKEN."
+
+# api: a request to the site, carrying the token and asking for JSON.
+# fetch: the archive itself, from the short-lived URL the site hands back. It is
+# fetched WITHOUT the token on purpose: the URL is already signed, and object
+# storage refuses a request that carries a second credential.
 if command -v curl >/dev/null 2>&1; then
+  api() { curl -fsS -H "Authorization: Bearer $TOKEN" -H "Accept: application/json" "$1"; }
   fetch() { curl -fsSL "$1" -o "$2"; }
-  fetch_stdout() { curl -fsSL "$1"; }
 elif command -v wget >/dev/null 2>&1; then
+  api() { wget -qO- --header="Authorization: Bearer $TOKEN" --header="Accept: application/json" "$1"; }
   fetch() { wget -qO "$2" "$1"; }
-  fetch_stdout() { wget -qO- "$1"; }
 else
   die "need curl or wget"
 fi
@@ -40,7 +57,7 @@ fi
 os="$(uname -s | tr '[:upper:]' '[:lower:]')"
 case "$os" in
   linux|darwin) ;;
-  mingw*|msys*|cygwin*) die "on Windows, download the .zip from https://github.com/CyberCoreSystems/vizier/releases/latest and put vizier.exe on your PATH" ;;
+  mingw*|msys*|cygwin*) die "on Windows, download the .zip from $SITE/account (or see $SITE/docs/install) and put vizier.exe on your PATH" ;;
   *) die "unsupported OS: $os" ;;
 esac
 
@@ -51,39 +68,41 @@ case "$arch" in
   *) die "unsupported architecture: $arch" ;;
 esac
 
+# The responses are single-line JSON with no nested quotes in these fields, so a
+# sed per field is enough and keeps jq out of the requirements.
+field() { sed -n "s/.*\"$1\":\"\\([^\"]*\\)\".*/\\1/p" | head -1; }
+
 VERSION="${VIZIER_VERSION:-}"
 if [ -z "$VERSION" ]; then
-  VERSION="$(fetch_stdout "https://api.github.com/repos/$REPO/releases/latest" |
-    sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
-  [ -n "$VERSION" ] || die "could not determine the latest release"
+  latest="$(api "$SITE/api/vizier/releases/latest")" ||
+    die "the site refused the request. Check that IACBAZAAR_TOKEN is a current token from $SITE/account/tokens"
+  VERSION="$(printf '%s' "$latest" | field version)"
+  [ -n "$VERSION" ] || die "could not determine the current release"
 fi
 VERSION="${VERSION#v}"
 
-name="vizier_${VERSION}_${os}_${arch}"
-base="https://github.com/$REPO/releases/download/v${VERSION}"
+name="vizier_${VERSION}_${os}_${arch}.tar.gz"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
 echo "vizier install: downloading v${VERSION} (${os}/${arch})"
-fetch "${base}/${name}.tar.gz" "$tmp/${name}.tar.gz" || die "download failed: ${base}/${name}.tar.gz"
-fetch "${base}/checksums.txt" "$tmp/checksums.txt" || die "no checksums.txt in release v${VERSION}; refusing to install unverified"
+meta="$(api "$SITE/api/vizier/download/$name")" ||
+  die "the download was refused for $name. Check that IACBAZAAR_TOKEN is a current token from $SITE/account/tokens, and that $VERSION is a published version"
+url="$(printf '%s' "$meta" | field url)"
+want="$(printf '%s' "$meta" | field sha256)"
+[ -n "$url" ] || die "the site did not return a download URL for $name"
+printf '%s' "$want" | grep -Eq '^[0-9a-f]{64}$' || die "the site did not return a digest for $name; refusing to install unverified"
 
-# Tolerate every shape sha256sum/shasum emit for the same line: two spaces
-# (GNU text mode, which is what the release runner produces) or " *" (binary
-# mode, from Git Bash and `shasum -b`), with or without a leading "./".
-# Matching only the GNU form made a valid archive fail with "no entry", which
-# reads like a missing release rather than a parser that was too strict.
-want="$(sed -n "s#^\([0-9a-f]\{64\}\)[[:space:]]*[*]\{0,1\}[.]\{0,1\}/\{0,1\}${name}\.tar\.gz\$#\1#p" "$tmp/checksums.txt" | head -1)"
-[ -n "$want" ] || die "checksums.txt has no entry for ${name}.tar.gz; refusing to install unverified"
+fetch "$url" "$tmp/$name" || die "download failed for $name"
 
-got="$(sha256_of "$tmp/${name}.tar.gz")"
+got="$(sha256_of "$tmp/$name")"
 if [ "$got" != "$want" ]; then
   die "checksum mismatch: got $got, expected $want -- NOT installing"
 fi
 echo "vizier install: checksum verified"
 
-tar -xzf "$tmp/${name}.tar.gz" -C "$tmp"
+tar -xzf "$tmp/$name" -C "$tmp"
 [ -f "$tmp/vizier" ] || die "archive did not contain a vizier binary"
 chmod +x "$tmp/vizier"
 

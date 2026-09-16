@@ -27,6 +27,11 @@ env:
     CATALOG_URL: 'https://www.iac-bazaar.com'
     # VIZIER_ACTION is set per CodeBuild project: 'plan' or 'apply'.
     VIZIER_ACTION: 'plan'
+  parameter-store:
+    # Downloading Vizier needs a free IaC Bazaar account. Store an account token
+    # (https://www.iac-bazaar.com/account/tokens) as a SecureString parameter;
+    # the installer reads IACBAZAAR_TOKEN.
+    IACBAZAAR_TOKEN: /iacbazaar/token
 
 phases:
 

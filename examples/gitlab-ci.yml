@@ -55,6 +55,9 @@ default:
     # it against the release checksums, refusing rather than installing
     # unverified. It installs into the project directory, not onto PATH, so
     # after_script - which runs in a separate shell - finds it at the same path.
+    # Downloading Vizier needs a free IaC Bazaar account: add an account token
+    # (https://www.iac-bazaar.com/account/tokens) as a masked CI/CD variable
+    # named IACBAZAAR_TOKEN, which the installer reads.
     - |
       wget -qO- https://raw.githubusercontent.com/CyberCoreSystems/vizier/main/install.sh \
         | VIZIER_VERSION="$VIZIER_VERSION" VIZIER_BIN_DIR="$CI_PROJECT_DIR/.vizier-bin" sh

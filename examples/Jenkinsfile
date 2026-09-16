@@ -26,6 +26,10 @@ pipeline {
     VIZIER_DIR     = 'infrastructure'
     CATALOG_URL    = 'https://www.iac-bazaar.com'
     PLAN_DIR       = '.vizier-plans'
+    // Downloading Vizier needs a free IaC Bazaar account. Store an account
+    // token (https://www.iac-bazaar.com/account/tokens) as a Jenkins "Secret
+    // text" credential with this ID; the installer reads IACBAZAAR_TOKEN.
+    IACBAZAAR_TOKEN = credentials('iacbazaar-token')
   }
 
   stages {

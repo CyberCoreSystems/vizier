@@ -13,6 +13,13 @@ inputs:
     description: 'plan | apply | destroy'
     required: true
     default: 'plan'
+  token:
+    description: >-
+      An IaC Bazaar account token, used to download Vizier. Vizier is free, and
+      downloading it needs a free account: create a token at
+      https://www.iac-bazaar.com/account/tokens, store it as a repository secret
+      (for example IACBAZAAR_TOKEN) and pass that secret here.
+    required: true
   dir:
     description: 'Root of the unit tree'
     required: false
@@ -21,9 +28,9 @@ inputs:
     description: >-
       Vizier release to use: a release TAG, or "latest". The tag form follows the
       repository - `vizier/vX.Y.Z` in the monorepo (Go's nested-module
-      convention), `vX.Y.Z` in the standalone repo. "latest" resolves to the most
-      recent release, which in a monorepo may be a release of something else, so
-      pin the tag in anything you depend on. Pin a tag that was actually
+      convention), `vX.Y.Z` in the standalone repo. "latest" resolves to the
+      current release published on iac-bazaar.com, so pin the tag in anything you
+      depend on. Pin a tag that was actually
       published: a `uses:` naming a tag that does not exist fails with "Unable to
       resolve action" before a single step runs, and the message names the ref
       rather than the mistake.
@@ -93,9 +100,20 @@ runs:
       shell: bash
       env:
         VIZIER_VERSION: ${{ inputs.version }}
-        GH_TOKEN: ${{ github.token }}
+        IACBAZAAR_TOKEN: ${{ inputs.token }}
+        IACBAZAAR_URL: ${{ inputs.catalog-url }}
       run: |
         set -euo pipefail
+        # Vizier is downloaded from iac-bazaar.com with an account token. It was
+        # attached to this repository's releases until 2026-09-17; since then
+        # downloading it needs a free account, and the archives are served by
+        # the site to a token rather than published here.
+        if [ -z "${IACBAZAAR_TOKEN}" ]; then
+          echo "::error::The token input is empty. Vizier is free, and downloading it needs an IaC Bazaar account: create a token at https://www.iac-bazaar.com/account/tokens, store it as a secret, and pass it as token."
+          exit 1
+        fi
+        echo "::add-mask::${IACBAZAAR_TOKEN}"
+
         os=linux; arch=amd64; ext=tar.gz
         case "$RUNNER_OS" in
           Linux) os=linux ;;  macOS) os=darwin ;;  Windows) os=windows; ext=zip ;;
@@ -103,34 +121,48 @@ runs:
         case "$RUNNER_ARCH" in
           X64) arch=amd64 ;;  ARM64) arch=arm64 ;;
         esac
+
+        site="${IACBAZAAR_URL%/}"
+        api() { curl -fsS -H "Authorization: Bearer ${IACBAZAAR_TOKEN}" -H "Accept: application/json" "$1"; }
+        field() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p" | head -1; }
+
         tag="$VIZIER_VERSION"
         if [ "$tag" = "latest" ]; then
-          tag=$(gh release list --repo "$GITHUB_ACTION_REPOSITORY" --limit 1 --json tagName -q '.[0].tagName')
+          ver="$(api "$site/api/vizier/releases/latest" | field version)" || {
+            echo "::error::The site refused the token when resolving the latest version. Check that the token is current at https://www.iac-bazaar.com/account/tokens."
+            exit 1
+          }
+        else
+          # `vizier/vX.Y.Z` in the monorepo, `vX.Y.Z` standalone: strip whichever
+          # prefix is actually there rather than assuming one.
+          ver="${tag##*/}"; ver="${ver#v}"
         fi
-        # Release assets carry the VERSION in their name -
-        # `vizier_1.7.2_linux_amd64.tar.gz`, not `vizier_linux_amd64.tar.gz`.
-        # Without it the --pattern below matches nothing and the action cannot
-        # install at all. The tag is `vizier/vX.Y.Z` in the monorepo (Go's
-        # nested-module convention) and `vX.Y.Z` standalone, so strip whichever
-        # prefix is actually there rather than assuming one.
-        ver="${tag##*/}"; ver="${ver#v}"
+        if [ -z "$ver" ]; then
+          echo "::error::Could not resolve the Vizier version to install."
+          exit 1
+        fi
+        # Archive names carry the version: vizier_1.7.2_linux_amd64.tar.gz.
         asset="vizier_${ver}_${os}_${arch}.${ext}"
 
-        # Download and CHECK the archive against the release checksums. A tool
-        # whose entire purpose is verifying what you run has no business
-        # installing itself unverified.
-        gh release download "$tag" --repo "$GITHUB_ACTION_REPOSITORY" \
-          --pattern "$asset" --pattern "checksums.txt" --clobber
+        # The site answers with a short-lived signed URL and the archive's
+        # digest. The archive is fetched WITHOUT the token: the URL is already
+        # signed, and object storage refuses a request carrying a second
+        # credential.
+        meta="$(api "$site/api/vizier/download/$asset")" || {
+          echo "::error::The download of $asset was refused. Check that the token is current, and that $ver is a published Vizier version."
+          exit 1
+        }
+        url="$(printf '%s' "$meta" | field url)"
+        want="$(printf '%s' "$meta" | field sha256)"
+        if [ -z "$url" ] || ! printf '%s' "$want" | grep -Eq '^[0-9a-f]{64}$'; then
+          echo "::error::The site did not return a download URL and digest for $asset."
+          exit 1
+        fi
+        curl -fsSL "$url" -o "$asset"
 
-        # Verify THIS asset, and fail if checksums.txt names no such file.
-        # Handing the whole file to `--check --ignore-missing` skips every entry
-        # when the asset name is wrong; coreutils then exits 1 with "no file was
-        # verified". That is fail-closed, so nothing unverified was ever going to
-        # install -- but the job simply never installs, and the message describes
-        # the symptom rather than the wrong filename that caused it. Selecting
-        # the line first makes a missing entry an empty pipe, which fails under
-        # pipefail and points at the real problem.
-        grep -F "$asset" checksums.txt | sha256sum --check -
+        # A tool whose entire purpose is verifying what you run has no business
+        # installing itself unverified.
+        echo "$want  $asset" | sha256sum --check -
 
         case "$ext" in
           zip) unzip -q -o "$asset" ;;

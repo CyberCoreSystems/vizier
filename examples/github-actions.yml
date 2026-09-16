@@ -47,6 +47,9 @@ jobs:
       - id: vizier
         uses: CyberCoreSystems/vizier@v1.7.2
         with:
+          # Downloading Vizier needs a free IaC Bazaar account: store an account
+          # token (https://www.iac-bazaar.com/account/tokens) as a secret.
+          token: ${{ secrets.IACBAZAAR_TOKEN }}
           action: plan
           dir: infrastructure
           plan-dir: .vizier-plans
@@ -90,6 +93,7 @@ jobs:
 
       - uses: CyberCoreSystems/vizier@v1.7.2
         with:
+          token: ${{ secrets.IACBAZAAR_TOKEN }}
           action: apply
           dir: infrastructure
           plan-dir: .vizier-plans

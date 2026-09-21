@@ -1,5 +1,7 @@
 # Vizier - a proof-checked IaC orchestrator
 
+[![IaC Bazaar catalogue](https://www.iac-bazaar.com/api/catalog/badge)](https://www.iac-bazaar.com/catalog?utm_source=syndication&utm_medium=readme&utm_campaign=vizier)
+
 Vizier runs an OpenTofu/Terraform unit tree in dependency order - and runs
 **only modules that pass verification** against the IaC Bazaar catalog. A unit
 whose module is unsigned, unverified, or below the required verification status

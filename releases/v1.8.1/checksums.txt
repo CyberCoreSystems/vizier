@@ -1,0 +1,6 @@
+aba43d1e8ab56b53eca8d5066b51a52861bcfa8d57d1d7f5c418202eb69defd6  ./vizier_1.8.1_darwin_amd64.tar.gz
+fbef00796b7f2a87da0343b495f3d220dbb25fb16e3235f6b44e21b27d8c0db1  ./vizier_1.8.1_darwin_arm64.tar.gz
+e9f11ce9508593c29849115e3952d91f9acdc96bc54575f9fb830eef64dc67fa  ./vizier_1.8.1_linux_amd64.tar.gz
+fc79790c87f8ab7c8a58b455f0f2fdb93e11b5e7c9232e28ddf3963cf46e6793  ./vizier_1.8.1_linux_arm64.tar.gz
+914797174c79edde4b907871f5c2126057ad5c009a51d47a5d8baddb2bac031b  ./vizier_1.8.1_windows_amd64.zip
+ba89667e1e854a9798602e948ece67147e4c9f1093e1277c11a932c43653ee18  ./vizier_1.8.1_windows_arm64.zip
